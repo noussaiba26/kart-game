@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Kart Game</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #14181f;
+      color: #f4f6f8;
+      font-family: system-ui, -apple-system, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      min-height: 100vh;
+      gap: 10px;
+      padding: 12px;
+    }
+    #hud {
+      display: flex;
+      gap: 20px;
+      font-size: 15px;
+      font-weight: 600;
+      background: #1f2633;
+      padding: 8px 16px;
+      border-radius: 10px;
+      border: 1px solid #2e384b;
+    }
+    canvas {
+      background: #2f7d32;
+      border-radius: 12px;
+      border: 3px solid #2b3342;
+      max-width: 100%;
+      height: auto;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    }
+    #controls {
+      font-size: 13px;
+      color: #b7c2d4;
+    }
+  </style>
+</head>
+<body>
+  <div id="hud">
+    <div>Lap: <span id="lap">1</span> / 3</div>
+    <div>Speed: <span id="speed">0</span></div>
+    <div>Best Lap: <span id="best">--</span></div>
+  </div>
+  <canvas id="game" width="900" height="560"></canvas>
+  <div id="controls">Drive: WASD / Arrows · Drift &amp; Mini-Boost: Space · Reset: R</div>
+
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+
+    const lapEl = document.getElementById("lap");
+    const speedEl = document.getElementById("speed");
+    const bestEl = document.getElementById("best");
+
+    const keys = {};
+    window.addEventListener("keydown", (e) => {
+      keys[e.key.toLowerCase()] = true;
+      if (["arrowup", "arrowdown", "arrowleft", "arrowright", " "].includes(e.key.toLowerCase())) {
+        e.preventDefault();
+      }
+      if (e.key.toLowerCase() === "r") resetKart();
+    });
+    window.addEventListener("keyup", (e) => {
+      keys[e.key.toLowerCase()] = false;
+    });
+
+    // Stadium/oval track geometry
+    const track = {
+      cx: canvas.width / 2,
+      cy: canvas.height / 2,
+      rxOuter: 350,
+      ryOuter: 205,
+      rxInner: 215,
+      ryInner: 95
+    };
+
+    const TOTAL_LAPS = 3;
+    let lap = 1;
+    let lapStartTime = performance.now();
+    let bestLapMs = null;
+    let passedHalfway = false;
+    let finished = false;
+
+    const kart = {
+      x: track.cx,
+      y: track.cy + (track.ryOuter + track.ryInner) / 2,
+      angle: 0,
+      vx: 0,
+      vy: 0,
+      speed: 0,
+      driftCharge: 0,
+      boostTimer: 0,
+      radius: 14
+    };
+
+    function resetKart() {
+      kart.x = track.cx;
+      kart.y = track.cy + (track.ryOuter + track.ryInner) / 2;
+      kart.angle = 0;
+      kart.vx = 0;
+      kart.vy = 0;
+      kart.speed = 0;
+      kart.driftCharge = 0;
+      kart.boostTimer = 0;
+      lap = 1;
+      lapStartTime = performance.now();
+      bestLapMs = null;
+      passedHalfway = false;
+      finished = false;
+    }
+
+    function isOnTrack(x, y) {
+      const dx = (x - track.cx);
+      const dy = (y - track.cy);
+      const outerNorm = (dx * dx) / (track.rxOuter * track.rxOuter) + (dy * dy) / (track.ryOuter * track.ryOuter);
+      const innerNorm = (dx * dx) / (track.rxInner * track.rxInner) + (dy * dy) / (track.ryInner * track.ryInner);
+      return outerNorm <= 1 && innerNorm >= 1;
+    }
+
+    function update(dt) {
+      const forward = (keys["w"] || keys["arrowup"] ? 1 : 0) - (keys["s"] || keys["arrowdown"] ? 1 : 0);
+      const steerInput = (keys["d"] || keys["arrowright"] ? 1 : 0) - (keys["a"] || keys["arrowleft"] ? 1 : 0);
+      const drifting = Boolean(keys[" "]);
+
+      const onRoad = isOnTrack(kart.x, kart.y);
+      const maxSpeed = onRoad ? 310 : 165;
+      const accel = onRoad ? 440 : 240;
+
+      if (kart.boostTimer > 0) {
+        kart.boostTimer = Math.max(0, kart.boostTimer - dt);
+      }
+
+      if (!finished) {
+        if (forward > 0) {
+          kart.speed += accel * dt;
+        } else if (forward < 0) {
+          kart.speed -= accel * 0.7 * dt;
+        } else {
+          kart.speed *= Math.pow(0.25, dt);
+        }
+
+        const effectiveMax = kart.boostTimer > 0 ? maxSpeed * 1.35 : maxSpeed;
+        kart.speed = Math.max(-120, Math.min(effectiveMax, kart.speed));
+
+        const speedFactor = Math.min(1, Math.abs(kart.speed) / 90);
+        const dir = kart.speed >= -5 ? 1 : -1;
+        const turnRate = drifting ? 3.2 : 2.55;
+        kart.angle += steerInput * turnRate * speedFactor * dir * dt;
+
+        if (drifting && Math.abs(kart.speed) > 130 && steerInput !== 0) {
+          kart.driftCharge += dt;
+        } else {
+          if (kart.driftCharge >= 0.85) {
+            kart.boostTimer = 0.9;
+          }
+          kart.driftCharge = 0;
+        }
+      } else {
+        kart.speed *= Math.pow(0.08, dt);
+      }
+
+      const targetVx = Math.cos(kart.angle) * kart.speed;
+      const targetVy = Math.sin(kart.angle) * kart.speed;
+      const grip = drifting ? 3.5 : 8.5;
+      kart.vx += (targetVx - kart.vx) * Math.min(1, grip * dt);
+      kart.vy += (targetVy - kart.vy) * Math.min(1, grip * dt);
+
+      kart.x += kart.vx * dt;
+      kart.y += kart.vy * dt;
+
+      // Keep inside canvas bounds
+      kart.x = Math.max(kart.radius, Math.min(canvas.width - kart.radius, kart.x));
+      kart.y = Math.max(kart.radius, Math.min(canvas.height - kart.radius, kart.y));
+
+      // Lap checkpoints (counter-clockwise around oval)
+      const angleFromCenter = Math.atan2(kart.y - track.cy, kart.x - track.cx);
+      if (angleFromCenter < -2.2 || angleFromCenter > 2.4) {
+        passedHalfway = true;
+      }
+
+      // Finish line sits at bottom-center (x near cx, y > cy)
+      const nearFinish = Math.abs(kart.x - track.cx) < 18 && kart.y > track.cy;
+      if (nearFinish && passedHalfway && !finished) {
+        const now = performance.now();
+        const lapMs = now - lapStartTime;
+        if (bestLapMs === null || lapMs < bestLapMs) {
+          bestLapMs = lapMs;
+        }
+        lapStartTime = now;
+        passedHalfway = false;
+
+        if (lap >= TOTAL_LAPS) {
+          finished = true;
+        } else {
+          lap += 1;
+        }
+      }
+
+      lapEl.textContent = lap;
+      speedEl.textContent = Math.round(Math.abs(kart.speed));
+      bestEl.textContent = bestLapMs === null ? "--" : (bestLapMs / 1000).toFixed(2) + "s";
+    }
+
+    function drawTrack() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      // Grass background stripes
+      ctx.fillStyle = "#2b6e34";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+      // Outer road
+      ctx.save();
+      ctx.beginPath();
+      ctx.ellipse(track.cx, track.cy, track.rxOuter, track.ryOuter, 0, 0, Math.PI * 2);
+      ctx.fillStyle = "#3b4252";
+      ctx.fill();
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = "#e5e9f0";
+      ctx.stroke();
+
+      // Inner grass island
+      ctx.beginPath();
+      ctx.ellipse(track.cx, track.cy, track.rxInner, track.ryInner, 0, 0, Math.PI * 2);
+      ctx.fillStyle = "#2b6e34";
+      ctx.fill();
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = "#d8dee9";
+      ctx.stroke();
+
+      // Center dashed line
+      ctx.setLineDash([14, 14]);
+      ctx.beginPath();
+      ctx.ellipse(
+        track.cx,
+        track.cy,
+        (track.rxOuter + track.rxInner) / 2,
+        (track.ryOuter + track.ryInner) / 2,
+        0,
+        0,
+        Math.PI * 2
+      );
+      ctx.strokeStyle = "rgba(255,255,255,0.35)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      // Start/finish line
+      ctx.fillStyle = "#ffffff";
+      const lineYTop = track.cy + track.ryInner;
+      const lineYBot = track.cy + track.ryOuter;
+      const squares = 8;
+      const step = (lineYBot - lineYTop) / squares;
+      for (let i = 0; i < squares; i++) {
+        ctx.fillStyle = i % 2 === 0 ? "#ffffff" : "#111318";
+        ctx.fillRect(track.cx - 8, lineYTop + i * step, 16, step);
+      }
+      ctx.restore();
+    }
+
+    function drawKart() {
+      ctx.save();
+      ctx.translate(kart.x, kart.y);
+      ctx.rotate(kart.angle);
+
+      // Boost flame
+      if (kart.boostTimer > 0) {
+        ctx.fillStyle = "#ff9f1c";
+        ctx.beginPath();
+        ctx.moveTo(-16, -6);
+        ctx.lineTo(-28 - Math.random() * 8, 0);
+        ctx.lineTo(-16, 6);
+        ctx.closePath();
+        ctx.fill();
+      }
+
+      // Kart body
+      ctx.fillStyle = kart.driftCharge >= 0.85 ? "#38bdf8" : "#ef4444";
+      ctx.beginPath();
+      ctx.roundRect(-16, -10, 32, 20, 6);
+      ctx.fill();
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = "#111827";
+      ctx.stroke();
+
+      // Helmet / cockpit
+      ctx.fillStyle = "#facc15";
+      ctx.beginPath();
+      ctx.arc(2, 0, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+
+    function drawFinishBanner() {
+      if (!finished) return;
+      ctx.save();
+      ctx.fillStyle = "rgba(15, 23, 42, 0.78)";
+      ctx.fillRect(track.cx - 190, track.cy - 55, 380, 110);
+      ctx.strokeStyle = "#facc15";
+      ctx.lineWidth = 3;
+      ctx.strokeRect(track.cx - 190, track.cy - 55, 380, 110);
+      ctx.fillStyle = "#ffffff";
+      ctx.textAlign = "center";
+      ctx.font = "bold 30px system-ui, sans-serif";
+      ctx.fillText("Finish! Press R", track.cx, track.cy + 10);
+      ctx.restore();
+    }
+
+    let lastTime = performance.now();
+    function loop(now) {
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+
+      update(dt);
+      drawTrack();
+      drawKart();
+      drawFinishBanner();
+
+      requestAnimationFrame(loop);
+    }
+
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
